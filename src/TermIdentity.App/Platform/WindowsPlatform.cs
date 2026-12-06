@@ -200,7 +200,7 @@ public sealed class WindowsPlatform : IPlatform
 
     // ---------- focus ----------
 
-    public void Focus(long hwnd, string? tabTag)
+    public void Focus(long hwnd, string? tabTag, string? tabId = null)
     {
         var h = (IntPtr)hwnd;
         if (!IsWindow(h)) return;
@@ -209,25 +209,40 @@ public sealed class WindowsPlatform : IPlatform
         keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
         keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
         SetForegroundWindow(h);
-        if (!string.IsNullOrEmpty(tabTag)) Task.Run(() => SelectTab(h, tabTag));
+        if (!string.IsNullOrEmpty(tabTag) || !string.IsNullOrEmpty(tabId)) Task.Run(() => SelectTab(h, tabTag, tabId));
     }
 
-    static void SelectTab(IntPtr hwnd, string tag)
+    static UIA.AutomationElementCollection Tabs(IntPtr hwnd) =>
+        UIA.AutomationElement.FromHandle(hwnd).FindAll(UIA.TreeScope.Descendants,
+            new UIA.PropertyCondition(UIA.AutomationElement.ControlTypeProperty, UIA.ControlType.TabItem));
+
+    static string TabKey(UIA.AutomationElement tab) => string.Join(".", tab.GetRuntimeId());
+
+    static void SelectTab(IntPtr hwnd, string? tag, string? id)
     {
         try
         {
-            var root = UIA.AutomationElement.FromHandle(hwnd);
-            var tabs = root.FindAll(UIA.TreeScope.Descendants,
-                new UIA.PropertyCondition(UIA.AutomationElement.ControlTypeProperty, UIA.ControlType.TabItem));
-            foreach (UIA.AutomationElement tab in tabs)
+            foreach (UIA.AutomationElement tab in Tabs(hwnd))
             {
-                if (!tab.Current.Name.Contains(tag, StringComparison.Ordinal)) continue;
+                if (id != null ? TabKey(tab) != id : !tab.Current.Name.Contains(tag!, StringComparison.Ordinal)) continue;
                 if (tab.TryGetCurrentPattern(UIA.SelectionItemPattern.Pattern, out var pat))
                     ((UIA.SelectionItemPattern)pat).Select();
                 return;
             }
         }
         catch (Exception ex) { Log.Write("SelectTab: " + ex.Message); }
+    }
+
+    public string? SelectedTabId(long hwnd)
+    {
+        try
+        {
+            foreach (UIA.AutomationElement tab in Tabs((IntPtr)hwnd))
+                if (tab.TryGetCurrentPattern(UIA.SelectionItemPattern.Pattern, out var pat) && ((UIA.SelectionItemPattern)pat).Current.IsSelected)
+                    return TabKey(tab);
+        }
+        catch (Exception ex) { Log.Write("SelectedTabId: " + ex.Message); }
+        return null;
     }
 
     // ---------- overlay ----------

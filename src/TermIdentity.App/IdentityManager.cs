@@ -19,6 +19,7 @@ public sealed class ShellIdentity
     public long ConsoleHwnd { get; init; }
     public long Hwnd { get; set; }
     public bool Tabbed { get; set; }
+    public string? TabId { get; set; }              // UIA id of its tab when the title is not ours (Claude Code)
     public string Host { get; set; } = "";
     public required Preset Preset { get; set; }
     public DateTime SetAt { get; set; } = DateTime.UtcNow;
@@ -28,7 +29,7 @@ public sealed class ShellIdentity
     public string? StickerKey { get; set; }
 
     public string Describe() =>
-        $"{Preset.TitleTag,-24} {(Pid > 0 ? $"pid {Pid}" : "window"),-10} {Host,-18} {(Active ? "active" : "background")}";
+        $"{Preset.TitleTag,-24} {(Pid > 0 ? $"pid {Pid}" : "window"),-10} {(TabId != null ? Host + " (Claude Code)" : Host),-30} {(Active ? "active" : "background")}";
 }
 
 public sealed class IdentityManager
@@ -81,12 +82,13 @@ public sealed class IdentityManager
             case "set":
                 if (req.Preset == null) return Response.Fail("No preset given.");
                 var hwnd = _p.ResolveWindow(req, out var tabbed, out var host);
-                var id = Upsert($"pid:{req.Pid}", req.Pid, req.ConsoleHwnd, hwnd, tabbed, host, req.Preset);
+                var tabId = req.FollowSelectedTab && tabbed && hwnd != 0 ? _p.SelectedTabId(hwnd) : null;
+                var id = Upsert($"pid:{req.Pid}", req.Pid, req.ConsoleHwnd, hwnd, tabbed, host, req.Preset, tabId);
                 return new Response
                 {
                     Message = hwnd == 0
                         ? $"Tagged '{id.Preset.TitleTag}' (no window found: tray + tab title only)."
-                        : $"Tagged '{id.Preset.TitleTag}' on {host}{(tabbed ? " (follows this tab)" : "")}.",
+                        : $"Tagged '{id.Preset.TitleTag}' on {host}{(req.FollowSelectedTab ? ", Claude Code session" : "")}{(tabbed ? ", follows this tab" : "")}.",
                 };
             case "show":
                 Dispatcher.UIThread.Post(() => (Application.Current as App)?.ShowMain());
@@ -115,9 +117,9 @@ public sealed class IdentityManager
         Changed?.Invoke();
     }
 
-    public void Focus(ShellIdentity i) => _p.Focus(i.Hwnd, i.Tabbed ? i.Preset.TitleTag : null);
+    public void Focus(ShellIdentity i) => _p.Focus(i.Hwnd, i.Tabbed && i.TabId == null ? i.Preset.TitleTag : null, i.TabId);
 
-    ShellIdentity Upsert(string key, int pid, long console, long hwnd, bool tabbed, string host, Preset preset)
+    ShellIdentity Upsert(string key, int pid, long console, long hwnd, bool tabbed, string host, Preset preset, string? tabId = null)
     {
         if (!_all.TryGetValue(key, out var i))
         {
@@ -125,7 +127,7 @@ public sealed class IdentityManager
             _all[key] = i;
         }
         var oldHwnd = i.Hwnd;
-        i.Hwnd = hwnd; i.Tabbed = tabbed; i.Host = host; i.Preset = preset.Clone(); i.SetAt = DateTime.UtcNow;
+        i.Hwnd = hwnd; i.Tabbed = tabbed; i.Host = host; i.TabId = tabId; i.Preset = preset.Clone(); i.SetAt = DateTime.UtcNow;
         ApplyLook(i);
         if (oldHwnd != 0 && oldHwnd != hwnd) RefreshWindow(oldHwnd);
         RefreshWindow(hwnd);
@@ -197,7 +199,8 @@ public sealed class IdentityManager
         if (ids.Count == 0) { _p.RestoreWindowIcon(hwnd); _iconOn.Remove(hwnd); return; }
         var title = _p.GetTitle(hwnd);
         var winner =
-            ids.Where(i => i.Tabbed && i.Pid > 0 && title.Contains(i.Preset.TitleTag, StringComparison.Ordinal)).OrderByDescending(i => i.SetAt).FirstOrDefault()
+            ids.Where(i => i.Tabbed && i.Pid > 0 && i.TabId == null && title.Contains(i.Preset.TitleTag, StringComparison.Ordinal)).OrderByDescending(i => i.SetAt).FirstOrDefault()
+            ?? (ids.Any(i => i.TabId != null) && SelectedTab(hwnd) is { } sel ? ids.Where(i => i.TabId == sel).OrderByDescending(i => i.SetAt).FirstOrDefault() : null)
             ?? ids.Where(i => !i.Tabbed || i.Pid == 0).OrderByDescending(i => i.SetAt).FirstOrDefault();
 
         foreach (var i in ids) i.Active = i == winner;
@@ -215,6 +218,17 @@ public sealed class IdentityManager
             if (i.Active) { i.Sticker.SetShown(true); Place(i); }
             else i.Sticker.SetShown(false);
         }
+    }
+
+    // Claude Code rewrites the tab title (spinner) about once a second, so ask UI Automation, at most every 250 ms.
+    readonly Dictionary<long, (string? id, DateTime at)> _selTab = new();
+
+    string? SelectedTab(long hwnd)
+    {
+        if (_selTab.TryGetValue(hwnd, out var c) && DateTime.UtcNow - c.at < TimeSpan.FromMilliseconds(250)) return c.id;
+        var id = _p.SelectedTabId(hwnd);
+        _selTab[hwnd] = (id, DateTime.UtcNow);
+        return id;
     }
 
     void Place(ShellIdentity i)

@@ -32,6 +32,7 @@ public sealed class Request
     public long ForegroundHwnd { get; set; }    // window in front when the command ran
     public string? PresetName { get; set; }
     public Preset? Preset { get; set; }         // inline overrides
+    public bool FollowSelectedTab { get; set; } // title is not ours (Claude Code): remember the selected tab instead
 }
 
 public sealed class Response

@@ -20,8 +20,11 @@ public interface IPlatform
     void SetWindowIcon(long hwnd, string icoPath);
     void RestoreWindowIcon(long hwnd);
 
-    /// <summary>Bring window forward and, for tabbed hosts, select the tab whose title contains tag.</summary>
-    void Focus(long hwnd, string? tabTag);
+    /// <summary>Bring window forward and, for tabbed hosts, select the tab with this id or whose title contains tag.</summary>
+    void Focus(long hwnd, string? tabTag, string? tabId = null);
+
+    /// <summary>Stable id of the selected tab in a tabbed host (Windows Terminal), or null.</summary>
+    string? SelectedTabId(long hwnd);
 
     /// <summary>Make overlay click-through, hidden from taskbar/Alt-Tab and owned by target (so it follows z-order).</summary>
     void AttachOverlay(Window overlay, long targetHwnd);

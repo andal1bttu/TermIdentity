@@ -27,9 +27,14 @@ $packaged = Test-Path (Join-Path $here 'TermIdentity.exe')
 
 # Stop a running copy so its files can be replaced. A normal quit restores window icons.
 $termidOld = Join-Path $dest 'termid.exe'
-if (Test-Path $termidOld) { & $termidOld quit 2>$null | Out-Null; Start-Sleep -Milliseconds 800 }
+if (Test-Path $termidOld) { try { & $termidOld quit 2>$null | Out-Null } catch { }; Start-Sleep -Milliseconds 800 }
 Get-Process TermIdentity -ErrorAction SilentlyContinue | Stop-Process -Force
 New-Item -ItemType Directory -Force $dest | Out-Null
+# Start clean. Leftover runtime files from a self-contained (zip) install break a framework-dependent build.
+# Presets and images live in %APPDATA%\TermIdentity, not here.
+if ((Resolve-Path $here).Path.TrimEnd('\') -ne (Resolve-Path $dest).Path.TrimEnd('\')) {
+    Get-ChildItem $dest -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 if ($packaged) {
     Write-Host "Installing from package: $here"

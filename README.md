@@ -20,7 +20,7 @@ When ten PowerShell windows are open, they all look the same. TermIdentity tags 
 | Window or tab title | An emoji and a name, such as `🚀 API` |
 | Inside the window | A sticker pinned to a corner. It follows the window and lets clicks pass through |
 
-In Windows Terminal, the icon and sticker follow whichever tab is in front.
+In Windows Terminal, the icon and sticker follow whichever tab is in front. It also works in a terminal where Claude Code is already running ([Inside Claude Code](#inside-claude-code)).
 
 > **Platform:** Windows 10 and 11. Mac support is planned but not built yet.
 
@@ -29,10 +29,11 @@ In Windows Terminal, the icon and sticker follow whichever tab is in front.
 ## Contents
 - [Install](#install)
 - [Quick start](#quick-start)
+- [Inside Claude Code](#inside-claude-code)
 - [PowerShell commands](#powershell-commands)
 - [bash, zsh, Git Bash and cmd](#bash-zsh-git-bash-and-cmd)
 - [The app window](#the-app-window)
-- [Presets](#presets)
+- [Themes](#themes)
 - [Your own icons and stickers](#your-own-icons-and-stickers)
 - [Make a terminal tag itself on open](#make-a-terminal-tag-itself-on-open)
 - [Troubleshooting](#troubleshooting)
@@ -63,11 +64,11 @@ The zip includes the .NET runtime, so you do not need to install .NET. You do no
 The installer puts:
 - the app and the `termid` command in `%LOCALAPPDATA%\Programs\TermIdentity`
 - the PowerShell module in `Documents\WindowsPowerShell\Modules` and `Documents\PowerShell\Modules`
-- your presets and images (created on first run) in `%APPDATA%\TermIdentity`
+- your themes and images (created on first run) in `%APPDATA%\TermIdentity`
 
 > **Windows SmartScreen:** the app is not code-signed yet. If Windows shows "Windows protected your PC", choose **More info**, then **Run anyway**.
 
-> **Updating:** download the new zip and run its `install.ps1`. Your presets and images stay.
+> **Updating:** download the new zip and run its `install.ps1`. Your themes and images stay.
 
 ---
 
@@ -79,13 +80,15 @@ In a new PowerShell window:
 Set-Identity -Preset API
 ```
 
-The window now shows a rocket on its taskbar button, `🚀 API` in its title and a cat sticker in the bottom-right corner. Open a second window and try another preset:
+The window now shows a rocket on its taskbar button, `🚀 API` in its title and a cat sticker in the bottom-right corner. Open a second window and try another theme:
 
 ```powershell
 Set-Identity -Preset Git
 ```
 
-Five presets come built in: **API**, **Database**, **Build**, **Git** and **Prod**.
+Five themes come built in: **API**, **Database**, **Build**, **Git** and **Prod**. Make your own in the app (see [Themes](#themes)).
+
+**Rather not type?** Open the app from its tray icon, pick a theme, and press **Copy for terminal** or **Copy for Claude Code**. Paste the copied line and press Enter.
 
 To remove the identity from a window:
 
@@ -99,18 +102,41 @@ The TermIdentity app starts by itself the first time you run a command. It sits 
 
 ---
 
+## Inside Claude Code
+
+Claude Code takes over the terminal it runs in, so you cannot type `Set-Identity` there. Use the `!` prefix instead. It runs one shell command from the Claude Code prompt:
+
+```text
+! termid preset API
+```
+
+Or press **Copy for Claude Code** in the app and paste.
+
+| What | How |
+|---|---|
+| Tag the terminal that runs Claude Code | `! termid preset <theme>` |
+| One-off look | `! termid set --name Review --icon beaker --sticker robot-calm` |
+| Remove it | `! termid clear` |
+
+How this differs from a normal shell:
+- The identity belongs to the Claude Code session. It goes away when you quit Claude Code, and the shell you started Claude from stays untagged.
+- Claude Code writes its own tab title (a spinner and the topic), so the tab does not show `🚀 API`. The icon, sticker and tray icon still follow that tab in Windows Terminal.
+- Moving between tabs needs nothing extra. Plain shell tabs use `Set-Identity` or `termid`. Claude Code tabs use `! termid`. Each tab keeps its own look.
+
+---
+
 ## PowerShell commands
 
 Works in Windows PowerShell 5.1 and PowerShell 7.
 
 | Command | What it does |
 |---|---|
-| `Set-Identity -Preset <name>` | Apply a saved preset to this window |
+| `Set-Identity -Preset <name>` | Apply a saved theme to this window (`-Theme` works too) |
 | `Set-Identity -Name <text> -Icon <icon> -Sticker <sticker>` | Make a one-off identity |
 | `Clear-Identity` | Remove this window's identity |
 | `Get-Identity` | List all tagged shells |
-| `Save-IdentityPreset <name> ...` | Save a preset (same options as `Set-Identity`) |
-| `Get-IdentityPreset` | List presets |
+| `Save-IdentityPreset <name> ...` | Save a theme (same options as `Set-Identity`) |
+| `Get-IdentityPreset` | List themes |
 | `Get-IdentityAsset icons` or `stickers` | List icon or sticker names |
 | `Import-IdentityAsset icons <file>` | Add a file to the library |
 | `Show-TermIdentity` | Open the app window |
@@ -122,7 +148,7 @@ Works in Windows PowerShell 5.1 and PowerShell 7.
 
 | Option | Values | Default |
 |---|---|---|
-| `-Preset` | A saved preset name | |
+| `-Preset` | A saved theme name | |
 | `-Name` | Text for the title | Current folder name |
 | `-Emoji` | Any emoji, shown before the name | none |
 | `-Icon` | Library name (`rocket`), library path (`icons/rocket.svg`) or a file path | none |
@@ -131,12 +157,12 @@ Works in Windows PowerShell 5.1 and PowerShell 7.
 | `-Size` | Sticker size in pixels, 16 to 1024 | 96 |
 | `-Opacity` | 0.05 to 1 | 1 |
 
-Options you add after `-Preset` change only this window, not the saved preset.
+Options you add after `-Preset` change only this window, not the saved theme.
 
 ### Examples
 
 ```powershell
-# Preset, but with a bigger sticker in another corner
+# Theme, but with a bigger sticker in another corner
 Set-Identity -Preset Build -Corner TopRight -Size 160
 
 # A one-off look
@@ -145,7 +171,7 @@ Set-Identity -Name Logs -Emoji "📜" -Icon dot-blue -Sticker frog-calm
 # Your own picture as the icon (copied into the library)
 Set-Identity -Name Mine -Icon "C:\Pictures\me.png"
 
-# Save a new preset, then use it
+# Save a new theme, then use it
 Save-IdentityPreset Docs -Emoji "📚" -Icon beaker -Sticker robot-calm
 Set-Identity -Preset Docs
 ```
@@ -180,11 +206,11 @@ termid clear
 
 ```text
 termid set [--name N] [--icon I] [--sticker S] [--emoji E] [--corner C] [--size PX] [--opacity 0-1] [--preset P]
-termid preset NAME           apply a saved preset
-termid save NAME [options]   save a preset (does not apply it)
+termid preset NAME           apply a saved theme (termid theme NAME works too)
+termid save NAME [options]   save a theme (does not apply it)
 termid clear                 remove identity from this shell
 termid list                  list tagged shells
-termid presets               list presets
+termid presets               list themes
 termid assets icons|stickers list the library
 termid import icons|stickers FILE
 termid app | ui | quit       start the app / open its window / stop it
@@ -204,23 +230,32 @@ Open it from the tray icon, or run `Show-TermIdentity`.
 
 | Tab | Use it to |
 |---|---|
-| **Shells** | See tagged shells, jump to one, remove one, or apply a different preset. **Tag a window** lets you tag any open window: pick a preset, press the button, then click the window |
-| **Presets** | Create and edit presets: name, emoji, icon, sticker, corner, size, opacity |
+| **Shells** | Pick a theme and copy its command (**Copy for terminal**, **Copy for Claude Code**). See tagged shells, jump to one, remove one, or apply a different theme. **Tag a window** lets you tag any open window: pick a theme, press the button, then click the window |
+| **Themes** | Make new themes and edit them: name, emoji, icon, sticker, corner, size, opacity. Each theme has its own copy buttons |
 | **Library** | Upload icons and stickers, open the library folder, restore the starter pack. Right-click a tile to delete it |
 | **Settings** | Default sticker size, sticker distance from the window edge, one tray icon per shell on or off |
 
 <p>
-  <img src="docs/images/app-presets.png" alt="Presets tab" width="410">
-  <img src="docs/images/app-library.png" alt="Library tab" width="410">
+  <img src="docs/images/app-themes.png" alt="Themes tab" width="410">
+  <img src="docs/images/app-shells.png" alt="Shells tab with copy buttons" width="410">
 </p>
 
 Each tagged shell also gets its own tray icon. Left-click it to jump to that terminal (it also selects the right Windows Terminal tab). Right-click for **Go to this terminal**, **Edit** and **Remove identity**.
 
 ---
 
-## Presets
+## Themes
 
-A preset saves a look so you can apply it with one word.
+A theme saves a look so you can apply it with one word. The commands call it a preset.
+
+To make a new theme in the app:
+1. Open the **Themes** tab.
+2. Press **+ New theme** for a blank one, or select a theme and press **Duplicate** to start from it.
+3. Set the name, emoji, icon, sticker, corner, size and opacity.
+4. Press **Save**.
+5. Press **Copy for terminal** or **Copy for Claude Code**, paste the line and press Enter.
+
+**Save** stores the theme under the name in the **Name** box. A new name makes a new theme, so the built-in themes stay as they were. To get rid of a theme, select it and press **Delete**.
 
 | Field | Example |
 |---|---|
@@ -232,7 +267,7 @@ A preset saves a look so you can apply it with one word.
 | Size | `96` |
 | Opacity | `1.0` |
 
-Make presets in the **Presets** tab or with `Save-IdentityPreset`. They are stored in `%APPDATA%\TermIdentity\presets.json`.
+You can also save a theme from a shell with `Save-IdentityPreset` or `termid save`. Themes are stored in `%APPDATA%\TermIdentity\presets.json`.
 
 ---
 
@@ -280,6 +315,7 @@ Every new tab from that profile now opens with the API look.
 | Sticker missing on a Windows Terminal tab | That tab is not in front, or your prompt changed the title. Switch to the tab, or run `Set-Identity` again |
 | The taskbar still shows an old icon | The app was closed by force. Close that window, or run `Set-Identity` again. Use `Stop-TermIdentity` to quit cleanly |
 | The wrong window got tagged | Shells without their own console window (VS Code, mintty) use the window in front. Run the command with the right window in front, or use **Tag a window** in the app |
+| Nothing happens in Claude Code | Put `!` before the command (`! termid preset API`). Without it, Claude reads the line as a message |
 | Nothing happens | Run `Start-TermIdentity`, then look at `%APPDATA%\TermIdentity\termidentity.log` |
 | Admin PowerShell windows | Not tested yet. Windows may block a normal app from changing an elevated window |
 
@@ -325,5 +361,7 @@ python tools\gen_starter.py  # regenerates the starter pack and the app icon (ne
 4. It sets the window icon, gives the window its own taskbar group with that icon, adds a tray icon, and opens a click-through sticker window owned by the terminal window.
 5. The shell sets its title to the tag (for example `🚀 API`). Windows Terminal shows the active tab's title as the window title, so the app knows which tab is in front and swaps icon and sticker to match.
 6. When the shell exits, the app removes the tray icon and sticker and puts the original icon back.
+
+Inside Claude Code, the command runs in a short-lived shell with no console. `termid` then looks up its parent processes, finds the console of the `claude` process, and tags that session. Claude Code sets its own tab title, so the app remembers the Windows Terminal tab itself (through UI Automation) instead of matching the title.
 
 Built with .NET 8, [Avalonia](https://avaloniaui.net/), SkiaSharp, Svg.Skia and Skottie.

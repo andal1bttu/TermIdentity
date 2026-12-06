@@ -11,7 +11,7 @@ termid: give this terminal an icon + sticker
 
   termid set [--name N] [--icon I] [--sticker S] [--emoji E] [--corner TopLeft|TopRight|BottomLeft|BottomRight]
              [--size PX] [--opacity 0-1] [--preset P] [--pid PID]
-  termid preset NAME           apply a saved preset
+  termid preset NAME           apply a saved theme (also: termid theme NAME)
   termid save NAME [options]   save options as a preset (doesn't apply)
   termid clear                 remove identity from this shell
   termid get                   print this shell's title tag
@@ -28,8 +28,31 @@ Console.OutputEncoding = new UTF8Encoding(false);
 if (args.Length == 0 || args[0] is "-h" or "--help" or "help") { Console.WriteLine(Usage); return 0; }
 
 var cmd = args[0].ToLowerInvariant();
+
+// Internal: cmd.exe puts its own title back when a command ends, so a detached copy sets the tag again afterwards.
+if (cmd == "__title" && args.Length == 3 && OperatingSystem.IsWindows())
+{
+    Thread.Sleep(400);
+    Native.SetTitleOf(int.Parse(args[2]), args[1]);
+    return 0;
+}
 var opts = ParseOpts(args.Skip(1).ToArray(), out var positional);
 int pid = opts.TryGetValue("pid", out var p) ? int.Parse(p) : Native.ParentPid();
+
+// Claude Code runs "!" commands in short-lived shells that have no console of their own.
+// Borrow the console of the nearest ancestor that has one (claude.exe) and track that process instead,
+// so the identity lives as long as the Claude Code session. Wrapper --pid values point at the short-lived shell.
+bool viaClaude = false;
+if (OperatingSystem.IsWindows() && cmd is "set" or "preset" or "theme" or "clear" or "get"
+    && (Environment.GetEnvironmentVariable("CLAUDECODE") == "1" || (!opts.ContainsKey("pid") && !Native.UsableConsole())))
+{
+    var owner = Native.BorrowAncestorConsole();
+    if (owner > 0)
+    {
+        pid = owner;
+        viaClaude = Native.ProcessName(owner) is "claude" or "node";
+    }
+}
 
 switch (cmd)
 {
@@ -65,9 +88,10 @@ switch (cmd)
     }
 
     case "preset":
+    case "theme":
     case "set":
     {
-        if (cmd == "preset") opts["preset"] = positional.FirstOrDefault() ?? opts.GetValueOrDefault("preset") ?? "";
+        if (cmd is "preset" or "theme") opts["preset"] = positional.FirstOrDefault() ?? opts.GetValueOrDefault("preset") ?? "";
         Paths.Ensure();
         if (!EnsureApp()) return Err("TermIdentity app not running and could not be started.");   // first run seeds library + presets
         var preset = new Preset { StickerSize = Store.LoadSettings().DefaultStickerSize };
@@ -86,11 +110,13 @@ switch (cmd)
 
         var res = PipeClient.Send(new Request
         {
-            Cmd = "set", Pid = pid, Preset = preset,
+            Cmd = "set", Pid = pid, Preset = preset, FollowSelectedTab = viaClaude,
             ConsoleHwnd = Native.ConsoleHwnd(), ForegroundHwnd = Native.ForegroundHwnd(),
         });
         if (res is not { Ok: true }) return Err(res?.Message ?? "No reply from app.");
-        SetTitle(preset.TitleTag);
+        if (!viaClaude) SetTitle(preset.TitleTag);   // Claude Code owns its tab title and rewrites it
+        if (!viaClaude && OperatingSystem.IsWindows() && Native.ProcessName(pid) == "cmd")
+            Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { ArgumentList = { "__title", preset.TitleTag, pid.ToString() }, CreateNoWindow = true, UseShellExecute = false });
         if (opts.TryGetValue("tag-file", out var tf) && tf != "") File.WriteAllText(tf, preset.TitleTag, new UTF8Encoding(false));
         return Ok(res.Message);
     }
@@ -173,7 +199,7 @@ static string? ApplyOpts(Preset p, Dictionary<string, string> o)
 static void SetTitle(string tag)
 {
     if (OperatingSystem.IsWindows() && Native.ConsoleHwnd() != 0)
-        Console.Title = tag;                                   // shared console → shell's tab/window title
+        try { Console.Title = tag; } catch (IOException) { }  // shared console → shell's tab/window title
     else if (!Console.IsOutputRedirected)
         Console.Write($"\u001b]0;{tag}\u0007");                // OSC 0: xterm-style title (Mac, mintty, iTerm2…)
 }
@@ -200,20 +226,79 @@ static class Native
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int cls, ref PBI info, int len, out int ret);
 
+    [DllImport("kernel32.dll")] static extern bool FreeConsole();
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
+    [DllImport("kernel32.dll")] static extern bool SetStdHandle(int n, IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+
     [StructLayout(LayoutKind.Sequential)]
     struct PBI { public IntPtr R1, Peb, R2a, R2b, UniqueId, ParentId; }
 
-    public static long ConsoleHwnd() => OperatingSystem.IsWindows() ? GetConsoleWindow() : 0;
+    static long _borrowed;   // console window of the ancestor we looked at (we detach right away)
+    public static long ConsoleHwnd() => _borrowed != 0 ? _borrowed : OperatingSystem.IsWindows() ? GetConsoleWindow() : 0;
     public static long ForegroundHwnd() => OperatingSystem.IsWindows() ? GetForegroundWindow() : 0;
+
+    /// <summary>A console that shows on screen: a visible conhost window or a ConPTY (Windows Terminal, VS Code) one.</summary>
+    public static bool UsableConsole()
+    {
+        var h = GetConsoleWindow();
+        if (h == IntPtr.Zero) return false;
+        var cls = new System.Text.StringBuilder(64);
+        GetClassName(h, cls, cls.Capacity);
+        return cls.ToString() == "PseudoConsoleWindow" || IsWindowVisible(h);
+    }
+
+    /// <summary>Attach to the console of the nearest ancestor that has a usable one. Returns its pid, or 0.</summary>
+    public static int BorrowAncestorConsole()
+    {
+        // Keep our stdout/stderr pipes: output must go back to the caller (Claude Code), not into the terminal.
+        var std = new[] { GetStdHandle(-10), GetStdHandle(-11), GetStdHandle(-12) };
+        var seen = new HashSet<int>();
+        int found = 0;
+        for (int pid = ParentPid(), i = 0; pid > 4 && i < 16 && seen.Add(pid); pid = ParentPidOf(pid), i++)
+        {
+            FreeConsole();
+            if (AttachConsole(pid) && UsableConsole()) { found = pid; _borrowed = GetConsoleWindow(); break; }
+        }
+        FreeConsole();
+        SetStdHandle(-10, std[0]); SetStdHandle(-11, std[1]); SetStdHandle(-12, std[2]);
+        return found;
+    }
+
+    public static string ProcessName(int pid)
+    {
+        try { using var p = Process.GetProcessById(pid); return p.ProcessName.ToLowerInvariant(); } catch { return ""; }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool SetConsoleTitle(string t);
+
+    /// <summary>Set the console title of another process (attach, set, detach).</summary>
+    public static void SetTitleOf(int pid, string title)
+    {
+        FreeConsole();
+        if (AttachConsole(pid)) SetConsoleTitle(title);
+        FreeConsole();
+    }
+
+    static int ParentPidOf(int pid)
+    {
+        var h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (h == IntPtr.Zero) return 0;
+        try
+        {
+            var pbi = new PBI();
+            return NtQueryInformationProcess(h, 0, ref pbi, Marshal.SizeOf<PBI>(), out _) == 0 ? (int)pbi.ParentId : 0;
+        }
+        finally { CloseHandle(h); }
+    }
 
     public static int ParentPid()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            var pbi = new PBI();
-            using var me = Process.GetCurrentProcess();
-            return NtQueryInformationProcess(me.Handle, 0, ref pbi, Marshal.SizeOf<PBI>(), out _) == 0 ? (int)pbi.ParentId : 0;
-        }
+        if (OperatingSystem.IsWindows()) return ParentPidOf(Environment.ProcessId);
         // Mac / Linux
         var psi = new ProcessStartInfo("ps", $"-o ppid= -p {Environment.ProcessId}") { RedirectStandardOutput = true };
         using var ps = Process.Start(psi)!;

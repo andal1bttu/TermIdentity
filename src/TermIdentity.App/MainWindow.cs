@@ -14,7 +14,7 @@ using TermIdentity.Core;
 
 namespace TermIdentity.App;
 
-/// <summary>Shells · Presets · Library · Settings. Plain code UI, no bindings.</summary>
+/// <summary>Shells · Themes (saved presets) · Library · Settings. Plain code UI, no bindings.</summary>
 public sealed class MainWindow : Window
 {
     static readonly string[] Corners = Enum.GetNames<Corner>();
@@ -24,10 +24,12 @@ public sealed class MainWindow : Window
     readonly ComboBox _shellPreset = new() { MinWidth = 180 };
     readonly TextBlock _status = new() { Foreground = Brushes.Gray, Margin = new Thickness(0, 6) };
 
-    readonly ListBox _presets = new() { Width = 200 };
+    readonly ListBox _presets = new();
     readonly TextBox _name = new(), _emoji = new() { Width = 80, HorizontalAlignment = HorizontalAlignment.Left };
     readonly ComboBox _icon = new() { MinWidth = 260 }, _sticker = new() { MinWidth = 260 }, _corner = new() { ItemsSource = Corners };
     readonly Slider _size = new() { Minimum = 16, Maximum = 512, Width = 220 }, _opacity = new() { Minimum = 0.1, Maximum = 1, Width = 220 };
+    readonly TextBlock _shellCmd = new() { FontFamily = Mono, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+    readonly TextBlock _themeCmd = new() { FontFamily = Mono, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
     readonly TextBlock _sizeLbl = new() { VerticalAlignment = VerticalAlignment.Center }, _opLbl = new() { VerticalAlignment = VerticalAlignment.Center };
 
     readonly WrapPanel _iconGrid = new(), _stickerGrid = new();
@@ -39,13 +41,13 @@ public sealed class MainWindow : Window
     {
         Title = "TermIdentity";
         Icon = App.DefaultIcon;
-        Width = 820; Height = 680;
+        Width = 860; Height = 760;
         _icon.ItemTemplate = AssetTemplate;
         _sticker.ItemTemplate = AssetTemplate;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
         _tabs.Items.Add(new TabItem { Header = "Shells", Content = ShellsTab() });
-        _tabs.Items.Add(new TabItem { Header = "Presets", Content = PresetsTab() });
+        _tabs.Items.Add(new TabItem { Header = "Themes", Content = PresetsTab() });
         _tabs.Items.Add(new TabItem { Header = "Library", Content = LibraryTab() });
         _tabs.Items.Add(new TabItem { Header = "Settings", Content = SettingsTab() });
         Content = new DockPanel { Margin = new Thickness(12), Children = { Dock(_status, Avalonia.Controls.Dock.Bottom), _tabs } };
@@ -59,19 +61,31 @@ public sealed class MainWindow : Window
 
     Control ShellsTab()
     {
+        _shellPreset.SelectionChanged += (_, _) => _shellCmd.Text = _shellPreset.SelectedItem is string n ? $"{TerminalCmd(n)}      Claude Code:  {ClaudeCmd(n)}" : "";
+        var top = new StackPanel
+        {
+            Spacing = 4, Margin = new Thickness(0, 0, 0, 8),
+            Children =
+            {
+                Row(new TextBlock { Text = "Theme:", VerticalAlignment = VerticalAlignment.Center }, _shellPreset,
+                    CopyBtn("Copy for terminal", () => TerminalCmd(_shellPreset.SelectedItem as string)),
+                    CopyBtn("Copy for Claude Code", () => ClaudeCmd(_shellPreset.SelectedItem as string))),
+                _shellCmd,
+                new TextBlock { Foreground = Brushes.Gray, TextWrapping = TextWrapping.Wrap,
+                    Text = "Terminal: paste into PowerShell, cmd or bash and press Enter.  Claude Code: paste into the Claude Code prompt (the ! runs it as a shell command) and press Enter.\n" +
+                           "Or press 'Tag a window…' and click any window." },
+            },
+        };
         var buttons = Row(
             Btn("Go to", () => { if (SelectedShell() is { } s) App.Manager.Focus(s); }),
             Btn("Remove", () => { if (SelectedShell() is { } s) App.Manager.Remove(s.Id); }),
-            new TextBlock { Text = "  Preset:", VerticalAlignment = VerticalAlignment.Center }, _shellPreset,
-            Btn("Apply to selected", ApplyPresetToShell),
+            Btn("Apply theme to selected", ApplyPresetToShell),
             Btn("Tag a window…", StartPick));
         return new DockPanel
         {
             Children =
             {
-                Dock(new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8),
-                    Text = "Tagged shells. In a shell run:  Set-Identity -Preset API   (PowerShell)   or   termid preset API   (bash/zsh/cmd).\n" +
-                           "Or pick a preset below and press 'Tag a window…', then click any terminal window." }, Avalonia.Controls.Dock.Top),
+                Dock(top, Avalonia.Controls.Dock.Top),
                 Dock(buttons, Avalonia.Controls.Dock.Bottom),
                 _shells,
             },
@@ -90,7 +104,7 @@ public sealed class MainWindow : Window
                 Children =
                 {
                     new Image { Width = 28, Height = 28, Source = Thumb(src, 56) },
-                    new TextBlock { Text = i.Describe(), FontFamily = new FontFamily("Cascadia Mono,Consolas,Menlo,monospace"), VerticalAlignment = VerticalAlignment.Center },
+                    new TextBlock { Text = i.Describe(), FontFamily = Mono, VerticalAlignment = VerticalAlignment.Center },
                 },
             };
         }).ToList();
@@ -118,7 +132,7 @@ public sealed class MainWindow : Window
         if (_shellPreset.SelectedItem is not string name || Store.FindPreset(name) is not { } p)
         {
             _tabs.SelectedIndex = 0;
-            Status("Choose a preset first, then press 'Tag a window…'.");
+            Status("Choose a theme first, then press 'Tag a window…'.");
             return;
         }
         Status("Click the terminal window to tag (15 s)…");
@@ -136,6 +150,7 @@ public sealed class MainWindow : Window
     Control PresetsTab()
     {
         _presets.SelectionChanged += (_, _) => LoadPreset();
+        _name.TextChanged += (_, _) => _themeCmd.Text = string.IsNullOrWhiteSpace(_name.Text) ? "" : $"{TerminalCmd(_name.Text.Trim())}      Claude Code:  {ClaudeCmd(_name.Text.Trim())}";
         _size.PropertyChanged += (_, e) => { if (e.Property == RangeBase.ValueProperty) _sizeLbl.Text = $"{(int)_size.Value}px"; };
         _opacity.PropertyChanged += (_, e) => { if (e.Property == RangeBase.ValueProperty) _opLbl.Text = $"{_opacity.Value:P0}"; };
 
@@ -144,6 +159,11 @@ public sealed class MainWindow : Window
             Spacing = 8, Margin = new Thickness(16, 0, 0, 0),
             Children =
             {
+                new TextBlock { Text = "Use this theme", FontWeight = FontWeight.SemiBold },
+                Row(CopyBtn("Copy for terminal", () => TerminalCmd(_name.Text?.Trim())),
+                    CopyBtn("Copy for Claude Code", () => ClaudeCmd(_name.Text?.Trim()))),
+                _themeCmd,
+                new TextBlock { Text = "Edit", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 10, 0, 0) },
                 Field("Name", _name),
                 Field("Tab emoji", _emoji),
                 Field("Icon", _icon),
@@ -151,10 +171,15 @@ public sealed class MainWindow : Window
                 Field("Sticker corner", _corner),
                 Field("Sticker size", Row(_size, _sizeLbl)),
                 Field("Opacity", Row(_opacity, _opLbl)),
-                Row(Btn("New", NewPreset), Btn("Save", SavePreset), Btn("Delete", DeletePreset)),
+                Row(Btn("Save", SavePreset), Btn("Duplicate", DuplicatePreset), Btn("Delete", DeletePreset)),
+                new TextBlock { Foreground = Brushes.Gray, TextWrapping = TextWrapping.Wrap,
+                    Text = "Save stores the theme under the name above. A new name makes a new theme and leaves the old one as it was." },
+
             },
         };
-        return new DockPanel { Children = { Dock(_presets, Avalonia.Controls.Dock.Left), new ScrollViewer { Content = form } } };
+        var list = new DockPanel { Width = 200, Children = { Dock(Btn("+ New theme", NewPreset), Avalonia.Controls.Dock.Top), _presets } };
+        _presets.Margin = new Thickness(0, 6, 0, 0);
+        return new DockPanel { Children = { Dock(list, Avalonia.Controls.Dock.Left), new ScrollViewer { Content = form } } };
     }
 
     void RefreshPresets()
@@ -193,7 +218,7 @@ public sealed class MainWindow : Window
     void SavePreset()
     {
         var name = _name.Text?.Trim();
-        if (string.IsNullOrEmpty(name)) { Status("Preset needs a name."); return; }
+        if (string.IsNullOrEmpty(name)) { Status("Give the theme a name first."); return; }
         var p = new Preset
         {
             Name = name, Emoji = _emoji.Text?.Trim() ?? "",
@@ -202,13 +227,24 @@ public sealed class MainWindow : Window
             Corner = Enum.Parse<Corner>(_corner.SelectedItem as string ?? nameof(Corner.BottomRight)),
             StickerSize = (int)_size.Value, Opacity = Math.Round(_opacity.Value, 2),
         };
-        if (_presets.SelectedItem is string old && old != name) Store.DeletePreset(old);
         Store.UpsertPreset(p);
         // live-update shells using this preset
         foreach (var s in App.Manager.All.Where(s => s.Preset.Name == name).ToList()) App.Manager.UpdatePreset(s.Id, p);
         RefreshPresets();
         _presets.SelectedItem = name;
-        Status($"Saved '{name}'.");
+        Status($"Saved theme '{name}'. Use the copy buttons above to apply it.");
+    }
+
+    void DuplicatePreset()
+    {
+        if (_presets.SelectedItem is not string n) { Status("Pick a theme to duplicate."); return; }
+        var names = Store.LoadPresets().Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var copy = $"{n} copy";
+        for (int k = 2; names.Contains(copy); k++) copy = $"{n} copy {k}";
+        _presets.SelectedItem = null;   // keeps the form, detaches it from the original
+        _name.Text = copy;
+        _name.Focus();
+        Status($"Copied '{n}'. Change what you like, then press Save.");
     }
 
     void DeletePreset()
@@ -216,7 +252,7 @@ public sealed class MainWindow : Window
         if (_presets.SelectedItem is not string n) return;
         Store.DeletePreset(n);
         RefreshPresets();
-        Status($"Deleted '{n}'.");
+        Status($"Deleted theme '{n}'.");
     }
 
     // ---------- Library ----------
@@ -352,6 +388,20 @@ public sealed class MainWindow : Window
         foreach (var c in cs) p.Children.Add(c);
         return p;
     }
+
+    static readonly FontFamily Mono = new("Cascadia Mono,Consolas,Menlo,monospace");
+
+    static string Quote(string n) => n.Any(c => char.IsWhiteSpace(c) || c is '"' or '\'' or '&' or ';' or '|') ? $"\"{n.Replace("\"", "")}\"" : n;
+    static string TerminalCmd(string? theme) => string.IsNullOrWhiteSpace(theme) ? "" : $"termid preset {Quote(theme)}";
+    static string ClaudeCmd(string? theme) => string.IsNullOrWhiteSpace(theme) ? "" : $"! termid preset {Quote(theme)}";
+
+    Button CopyBtn(string text, Func<string> cmd) => Btn(text, async () =>
+    {
+        var c = cmd();
+        if (c == "") { Status("Pick or name a theme first."); return; }
+        if (Clipboard != null) await Clipboard.SetTextAsync(c);
+        Status($"Copied:  {c}");
+    });
 
     static Button Btn(string text, Action a)
     {

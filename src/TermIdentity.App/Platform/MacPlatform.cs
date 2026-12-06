@@ -30,7 +30,8 @@ public sealed class MacPlatform : IPlatform
     public (PixelRect rect, double scale)? GetBounds(long hwnd) => null;
     public void SetWindowIcon(long hwnd, string icoPath) { }
     public void RestoreWindowIcon(long hwnd) { }
-    public void Focus(long hwnd, string? tabTag) { }
+    public void Focus(long hwnd, string? tabTag, string? tabId = null) { }
+    public string? SelectedTabId(long hwnd) => null;
     public void AttachOverlay(Window overlay, long targetHwnd) { }
     public void MoveOverlay(Window overlay, PixelRect rect) => overlay.Position = rect.Position;
     public Task<long> PickWindowAsync(TimeSpan timeout) => Task.FromResult(0L);

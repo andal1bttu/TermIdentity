@@ -1,4 +1,4 @@
-# TermIdentity PowerShell module: thin wrapper over termid.exe. Works in Windows PowerShell 5.1 and PowerShell 7.
+﻿# TermIdentity PowerShell module: thin wrapper over termid.exe. Works in Windows PowerShell 5.1 and PowerShell 7.
 
 $script:Tag = $null
 
@@ -55,7 +55,7 @@ function Set-Identity {
     #>
     [CmdletBinding()]
     param(
-        [Parameter(Position = 0)][string]$Preset,
+        [Parameter(Position = 0)][Alias('Theme')][string]$Preset,
         [string]$Name,
         [string]$Icon,
         [string]$Sticker,
