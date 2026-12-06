@@ -351,6 +351,8 @@ python tools\gen_starter.py  # regenerates the starter pack and the app icon (ne
 | `assets/` | Logo and starter pack |
 | `tools/` | Install, uninstall, package, starter-pack generator, test probe |
 
+Working on it with Claude Code? `CLAUDE.md` lists the build steps and the quirks found so far.
+
 ---
 
 ## How it works
