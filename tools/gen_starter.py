@@ -227,32 +227,16 @@ def write_animated():
 
 
 def write_app_icon():
-    from PIL import Image, ImageDraw
-    S = 1024
-    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    d.rounded_rectangle((64, 120, 900, 900), radius=150, fill=(45, 52, 54, 255))
-    d.rounded_rectangle((64, 120, 900, 300), radius=150, fill=(99, 110, 114, 255))
-    d.rectangle((64, 230, 900, 300), fill=(45, 52, 54, 255))
-    for i, c in enumerate([(255, 118, 117), (253, 203, 110), (85, 239, 196)]):
-        d.ellipse((150 + i * 90, 175, 200 + i * 90, 225), fill=c + (255,))
-    w = 52
-    d.line([(200, 450), (340, 560), (200, 670)], fill=(85, 239, 196, 255), width=w, joint="curve")
-    d.line([(400, 680), (600, 680)], fill=(223, 230, 233, 255), width=w)
-    # sticker star, top-right, with white border
-    cx, cy, R, r = 790, 300, 210, 95
-    pts = []
-    for k in range(10):
-        a = -math.pi / 2 + k * math.pi / 5
-        rad = R if k % 2 == 0 else r
-        pts.append((cx + rad * math.cos(a), cy + rad * math.sin(a)))
-    d.polygon(pts, fill=(255, 255, 255, 255))
-    pts2 = [(cx + (p[0] - cx) * 0.8, cy + (p[1] - cy) * 0.8) for p in pts]
-    d.polygon(pts2, fill=(253, 203, 110, 255))
-    im = im.resize((256, 256), Image.LANCZOS)
-    im.save(APP / "appicon.png")
-    im.save(APP / "appicon.ico", sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-
+    """App icon = the project logo (assets/logo/ShellID_Logo.png), centred on a transparent square."""
+    from PIL import Image
+    logo = Image.open(ROOT / "assets" / "logo" / "ShellID_Logo.png").convert("RGBA")
+    logo = logo.crop(logo.getbbox())
+    side = max(logo.size)
+    sq = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    sq.paste(logo, ((side - logo.width) // 2, (side - logo.height) // 2), logo)
+    big = sq.resize((256, 256), Image.LANCZOS)
+    big.save(APP / "appicon.png")
+    big.save(APP / "appicon.ico", sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
 
 if __name__ == "__main__":
     write_icons()
