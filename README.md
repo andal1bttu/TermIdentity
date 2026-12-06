@@ -23,7 +23,7 @@ Needs the .NET 8 SDK.
 
 ```powershell
 Set-Identity -Preset API
-Set-Identity -Name Logs -Emoji "📜" -Icon dot-blue -Sticker owl-calm -Corner TopRight -Size 128
+Set-Identity -Name Logs -Emoji "📜" -Icon dot-blue -Sticker frog-calm -Corner TopRight -Size 128
 Set-Identity -Name Mine -Icon C:\pics\me.png     # any file is copied into the library
 Clear-Identity
 Show-TermIdentity                                # open the app window

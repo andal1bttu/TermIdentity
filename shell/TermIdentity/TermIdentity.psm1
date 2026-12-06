@@ -49,7 +49,7 @@ function Set-Identity {
     .EXAMPLE
     Set-Identity -Preset API
     .EXAMPLE
-    Set-Identity -Name "Logs" -Emoji "📜" -Icon dot-blue -Sticker owl-calm -Corner TopRight -Size 128
+    Set-Identity -Name "Logs" -Emoji "📜" -Icon dot-blue -Sticker frog-calm -Corner TopRight -Size 128
     .EXAMPLE
     Set-Identity -Name "Mine" -Icon C:\pics\me.png      # files are copied into the library
     #>
