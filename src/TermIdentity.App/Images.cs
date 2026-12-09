@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using Avalonia;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using SkiaSharp;
 using SkiaSharp.Skottie;
 using TermIdentity.Core;
@@ -15,26 +17,40 @@ public sealed record Frame(Bitmap Bitmap, int DurationMs);
 /// <summary>Loads any supported asset into frames fitted inside a px×px box. Static images = 1 frame.</summary>
 public static class Images
 {
-    static readonly Dictionary<string, List<Frame>> Cache = new();
+    // Weak: stickers that show the same asset share frames, and closed stickers free them.
+    static readonly Dictionary<string, WeakReference<List<Frame>>> Cache = new();
+    // Library thumbnails: first frame only. Cleared when the main window closes.
+    static readonly Dictionary<string, Bitmap> Thumbs = new();
     const int MaxFrames = 240;
 
     public static List<Frame> Load(string path, int px)
     {
         var key = $"{path}|{px}|{File.GetLastWriteTimeUtc(path).Ticks}";
-        if (Cache.TryGetValue(key, out var hit)) return hit;
+        if (Cache.TryGetValue(key, out var weak) && weak.TryGetTarget(out var hit)) return hit;
         var frames = RenderSk(path, px).Select(f => new Frame(ToAvalonia(f.bmp), f.ms)).ToList();
-        Cache[key] = frames;
+        Cache[key] = new WeakReference<List<Frame>>(frames);
         return frames;
     }
 
-    public static Bitmap Thumb(string path, int px) => Load(path, px)[0].Bitmap;
+    public static Bitmap Thumb(string path, int px)
+    {
+        var key = $"{path}|{px}|{File.GetLastWriteTimeUtc(path).Ticks}";
+        if (!Thumbs.TryGetValue(key, out var bmp)) Thumbs[key] = bmp = ToAvalonia(RenderSk(path, px, firstOnly: true)[0].bmp);
+        return bmp;
+    }
+
+    public static void ClearThumbs()
+    {
+        Thumbs.Clear();
+        foreach (var k in Cache.Where(kv => !kv.Value.TryGetTarget(out _)).Select(kv => kv.Key).ToList()) Cache.Remove(k);
+    }
 
     /// <summary>Writes a multi-size .ico for the asset into the cache and returns its path.</summary>
     public static string IcoFor(string path)
     {
         var ico = Path.Combine(Paths.Cache, $"{Hash(path + File.GetLastWriteTimeUtc(path).Ticks)}.ico");
         if (File.Exists(ico)) return ico;
-        using var src = RenderSk(path, 256)[0].bmp;
+        using var src = RenderSk(path, 256, firstOnly: true)[0].bmp;
         int[] sizes = [16, 20, 24, 32, 40, 48, 64, 256];
         var pngs = sizes.Select(s => SquarePng(src, s)).ToList();
         using var fs = File.Create(ico);
@@ -54,13 +70,13 @@ public static class Images
 
     public static Bitmap IconBitmap(string path, int px)
     {
-        using var src = RenderSk(path, px)[0].bmp;
+        using var src = RenderSk(path, px, firstOnly: true)[0].bmp;
         return ToAvalonia(Square(src, px));
     }
 
     // ---------- Skia rendering ----------
 
-    static List<(SKBitmap bmp, int ms)> RenderSk(string path, int px)
+    static List<(SKBitmap bmp, int ms)> RenderSk(string path, int px, bool firstOnly = false)
     {
         var ext = Path.GetExtension(path).ToLowerInvariant();
         try
@@ -68,9 +84,9 @@ public static class Images
             return ext switch
             {
                 ".svg" => [(Svg(path, px), 0)],
-                ".json" => Lottie(File.ReadAllText(path), px),
-                ".lottie" => Lottie(DotLottieJson(path), px),
-                _ => Raster(path, px),
+                ".json" => Lottie(File.ReadAllText(path), px, firstOnly),
+                ".lottie" => Lottie(DotLottieJson(path), px, firstOnly),
+                _ => Raster(path, px, firstOnly),
             };
         }
         catch (Exception ex)
@@ -95,11 +111,11 @@ public static class Images
         return bmp;
     }
 
-    static List<(SKBitmap, int)> Raster(string path, int px)
+    static List<(SKBitmap, int)> Raster(string path, int px, bool firstOnly)
     {
         using var codec = SKCodec.Create(path) ?? throw new InvalidDataException("unsupported image");
         var info = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
-        int n = Math.Min(codec.FrameCount, MaxFrames);
+        int n = firstOnly ? 1 : Math.Min(codec.FrameCount, MaxFrames);
         if (n <= 1)
         {
             using var one = SKBitmap.Decode(codec);
@@ -121,7 +137,7 @@ public static class Images
         return frames;
     }
 
-    static List<(SKBitmap, int)> Lottie(string json, int px)
+    static List<(SKBitmap, int)> Lottie(string json, int px, bool firstOnly)
     {
         if (!Animation.TryParse(json, out var anim) || anim == null) throw new InvalidDataException("bad lottie");
         using (anim)
@@ -131,7 +147,7 @@ public static class Images
             int w = Math.Max(1, (int)(size.Width * s)), h = Math.Max(1, (int)(size.Height * s));
             double seconds = anim.Duration.TotalSeconds;
             const double fps = 30;
-            int n = Math.Clamp((int)(seconds * fps), 1, MaxFrames);
+            int n = firstOnly ? 1 : Math.Clamp((int)(seconds * fps), 1, MaxFrames);
             var frames = new List<(SKBitmap, int)>();
             for (int i = 0; i < n; i++)
             {
@@ -193,12 +209,20 @@ public static class Images
         return bmp;
     }
 
+    /// <summary>Copies the pixels straight across (no PNG round trip) and frees the Skia bitmap.</summary>
     static Bitmap ToAvalonia(SKBitmap bmp)
     {
-        using var img = SKImage.FromBitmap(bmp);
-        using var data = img.Encode(SKEncodedImageFormat.Png, 100);
-        using var ms = new MemoryStream(data.ToArray());
-        return new Bitmap(ms);
+        using (bmp)
+        {
+            var src = bmp.ColorType is SKColorType.Rgba8888 or SKColorType.Bgra8888 && bmp.AlphaType == SKAlphaType.Premul
+                ? bmp : bmp.Copy(SKColorType.Bgra8888);
+            try
+            {
+                var fmt = src.ColorType == SKColorType.Rgba8888 ? PixelFormat.Rgba8888 : PixelFormat.Bgra8888;
+                return new Bitmap(fmt, AlphaFormat.Premul, src.GetPixels(), new PixelSize(src.Width, src.Height), new Vector(96, 96), src.RowBytes);
+            }
+            finally { if (src != bmp) src.Dispose(); }
+        }
     }
 
     static string Hash(string s) => Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(s)))[..16];

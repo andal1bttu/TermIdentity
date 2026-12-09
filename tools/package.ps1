@@ -15,6 +15,8 @@ foreach ($p in 'src\TermIdentity.App', 'src\termid') {
     if ($LASTEXITCODE) { throw "publish failed: $p" }
 }
 Get-ChildItem $out -Filter *.pdb | Remove-Item
+# Not used at run time: ANGLE (the app draws on the CPU) and the debug symbol reader.
+Remove-Item (Join-Path $out 'av_libglesv2.dll'), (Join-Path $out 'Microsoft.DiaSymReader.Native.amd64.dll') -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $root 'tools\install.ps1'), (Join-Path $root 'tools\uninstall.ps1') $out
 Copy-Item (Join-Path $root 'shell') $out -Recurse
 @"

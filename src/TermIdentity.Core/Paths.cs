@@ -2,7 +2,9 @@ namespace TermIdentity.Core;
 
 public static class Paths
 {
-    public const string PipeName = "TermIdentity.v1";
+    /// <summary>Set TERMIDENTITY_INSTANCE to run a second copy (testing) with its own pipe and single-instance lock.</summary>
+    public static string Instance { get; } = Environment.GetEnvironmentVariable("TERMIDENTITY_INSTANCE") ?? "";
+    public static string PipeName { get; } = Instance == "" ? "TermIdentity.v1" : "TermIdentity.v1." + Instance;
 
     /// <summary>%APPDATA%\TermIdentity on Windows, ~/Library/Application Support/TermIdentity on Mac.</summary>
     public static string DataDir { get; } = Path.Combine(

@@ -47,7 +47,7 @@ public sealed class IpcServer(IdentityManager manager)
             try
             {
                 var req = JsonSerializer.Deserialize<Request>(line, Json.Opts) ?? new Request();
-                res = await Dispatcher.UIThread.InvokeAsync(() => manager.Handle(req));
+                res = await manager.HandleAsync(req);
             }
             catch (Exception ex) { res = Response.Fail(ex.Message); Log.Write("request: " + ex); }
             await w.WriteLineAsync(JsonSerializer.Serialize(res, Json.Opts));

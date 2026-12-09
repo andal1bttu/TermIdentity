@@ -1,5 +1,6 @@
 #if WINDOWS
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -10,7 +11,6 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using TermIdentity.Core;
-using UIA = System.Windows.Automation;
 
 namespace TermIdentity.App.Platform;
 
@@ -25,29 +25,31 @@ public sealed class WindowsPlatform : IPlatform
 
     readonly Dictionary<long, (IntPtr small, IntPtr big)> _originalIcons = new();
     readonly Dictionary<string, (IntPtr small, IntPtr big)> _iconCache = new();
-    readonly List<IntPtr> _hooks = new();
     WinEventProc? _proc;   // kept alive: native code holds a pointer to it
 
     public event Action<long, bool>? WindowChanged;
 
     // ---------- window lookup ----------
 
+    public long WindowForConsole(long consoleHwnd)
+    {
+        var console = (IntPtr)consoleHwnd;
+        if (console == IntPtr.Zero || !IsWindow(console)) return 0;
+        var cls = new StringBuilder(64);
+        GetClassName(console, cls, cls.Capacity);
+        if (cls.ToString() == "PseudoConsoleWindow" || !IsWindowVisible(console))
+        {
+            // ConPTY pseudo-window: 0×0, "visible". Windows Terminal sets its owner to the terminal window.
+            var owner = GetAncestor(console, GA_ROOTOWNER);
+            return owner != console && IsWindowVisible(owner) ? (long)owner : 0;
+        }
+        return consoleHwnd;                                                // classic conhost window
+    }
+
     public long ResolveWindow(Request req, out bool tabbed, out string hostName)
     {
-        IntPtr target = IntPtr.Zero;
         var console = (IntPtr)req.ConsoleHwnd;
-        if (console != IntPtr.Zero && IsWindow(console))
-        {
-            var cls = new StringBuilder(64);
-            GetClassName(console, cls, cls.Capacity);
-            if (cls.ToString() == "PseudoConsoleWindow" || !IsWindowVisible(console))
-            {
-                // ConPTY pseudo-window: 0×0, "visible". Windows Terminal sets its owner to the terminal window.
-                var owner = GetAncestor(console, GA_ROOTOWNER);
-                if (owner != console && IsWindowVisible(owner)) target = owner;
-            }
-            else target = console;                                         // classic conhost window
-        }
+        var target = (IntPtr)WindowForConsole(req.ConsoleHwnd);
         if (target == IntPtr.Zero && req.ForegroundHwnd != 0)
         {
             // VS Code, mintty, others: the window in front, but only if it belongs to one of the shell's ancestors
@@ -92,11 +94,16 @@ public sealed class WindowsPlatform : IPlatform
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32NextW")] static extern bool Process32Next(IntPtr snap, ref PROCESSENTRY32 e);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
 
+    static uint WindowPid(IntPtr hwnd)
+    {
+        GetWindowThreadProcessId(hwnd, out var pid);
+        return pid;
+    }
+
     static string ProcessName(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return "";
-        GetWindowThreadProcessId(hwnd, out var pid);
-        try { using var p = Process.GetProcessById((int)pid); return p.ProcessName; }
+        try { using var p = Process.GetProcessById((int)WindowPid(hwnd)); return p.ProcessName; }
         catch { return ""; }
     }
 
@@ -209,40 +216,108 @@ public sealed class WindowsPlatform : IPlatform
         keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
         keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
         SetForegroundWindow(h);
-        if (!string.IsNullOrEmpty(tabTag) || !string.IsNullOrEmpty(tabId)) Task.Run(() => SelectTab(h, tabTag, tabId));
+        if (!string.IsNullOrEmpty(tabTag) || !string.IsNullOrEmpty(tabId)) _tabs.Post(() => _tabs.Select(hwnd, tabTag, tabId));
     }
 
-    static UIA.AutomationElementCollection Tabs(IntPtr hwnd) =>
-        UIA.AutomationElement.FromHandle(hwnd).FindAll(UIA.TreeScope.Descendants,
-            new UIA.PropertyCondition(UIA.AutomationElement.ControlTypeProperty, UIA.ControlType.TabItem));
+    // ---------- tabs ----------
 
-    static string TabKey(UIA.AutomationElement tab) => string.Join(".", tab.GetRuntimeId());
+    readonly TabTracker _tabs = new();
 
-    static void SelectTab(IntPtr hwnd, string? tag, string? id)
+    public event Action<long>? TabChanged { add => _tabs.Changed += value; remove => _tabs.Changed -= value; }
+
+    public string? SelectedTabId(long hwnd) => _tabs.Selected.GetValueOrDefault(hwnd);
+
+    public Task<string?> QuerySelectedTabAsync(long hwnd) => _tabs.QueryAsync(hwnd);
+
+    /// <summary>
+    /// UI Automation calls into Windows Terminal, all on one background thread so they never block the app's UI.
+    /// Queried only when the terminal reports a focus or selection change (a tab switch), never on title changes:
+    /// Claude Code rewrites its tab title about once a second.
+    /// </summary>
+    sealed class TabTracker
     {
-        try
+        public readonly ConcurrentDictionary<long, string?> Selected = new();
+        public event Action<long>? Changed;   // raised on the tracker thread
+
+        readonly BlockingCollection<Action> _work = new();
+        readonly ConcurrentDictionary<long, byte> _queued = new();
+        readonly Dictionary<long, IUIAutomationElement> _lists = new();   // tracker thread only
+        IUIAutomation2? _uia;
+        IUIAutomationCondition? _selectedTab, _tabList, _tabItem;
+
+        public TabTracker()
         {
-            foreach (UIA.AutomationElement tab in Tabs(hwnd))
+            var t = new Thread(() => { foreach (var a in _work.GetConsumingEnumerable()) a(); }) { IsBackground = true, Name = "UIA" };
+            t.SetApartmentState(ApartmentState.MTA);
+            t.Start();
+        }
+
+        public void Post(Action a) => _work.Add(() => { try { a(); } catch (Exception ex) { Log.Write("UIA: " + ex.Message); } });
+
+        /// <summary>Re-read the selected tab soon. Bursts of events collapse into one query.</summary>
+        public void Refresh(long hwnd)
+        {
+            if (_queued.TryAdd(hwnd, 0)) Post(() => { _queued.TryRemove(hwnd, out _); Update(hwnd); });
+        }
+
+        public Task<string?> QueryAsync(long hwnd)
+        {
+            var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _work.Add(() => { try { Update(hwnd); } catch (Exception ex) { Log.Write("UIA: " + ex.Message); } tcs.TrySetResult(Selected.GetValueOrDefault(hwnd)); });
+            return tcs.Task;
+        }
+
+        public void Forget(long hwnd)
+        {
+            Selected.TryRemove(hwnd, out _);
+            Post(() => _lists.Remove(hwnd));
+        }
+
+        IUIAutomation2 Client()
+        {
+            if (_uia != null) return _uia;
+            _uia = Uia.Create();
+            _uia.ConnectionTimeout = 1000;   // defaults are 2 s and 20 s: a busy terminal must not stall us
+            _uia.TransactionTimeout = 1500;
+            _tabItem = _uia.CreatePropertyCondition(Uia.ControlTypeProperty, Uia.TabItemControlType);
+            _tabList = _uia.CreatePropertyCondition(Uia.ControlTypeProperty, Uia.TabControlType);
+            _selectedTab = _uia.CreateAndCondition(_tabItem, _uia.CreatePropertyCondition(Uia.SelectionItemIsSelectedProperty, true));
+            return _uia;
+        }
+
+        /// <summary>The window's tab strip, found once (a whole-window search costs ~10 ms, a search in the strip ~0.3 ms).</summary>
+        IUIAutomationElement Root(long hwnd, bool fresh)
+        {
+            if (!fresh && _lists.TryGetValue(hwnd, out var list)) return list;
+            var win = Client().ElementFromHandle((IntPtr)hwnd);
+            list = win.FindFirst(Uia.TreeScope_Descendants, _tabList!) ?? win;
+            _lists[hwnd] = list;
+            return list;
+        }
+
+        void Update(long hwnd)
+        {
+            if (!IsWindow((IntPtr)hwnd)) return;
+            IUIAutomationElement? tab;
+            try { tab = Root(hwnd, false).FindFirst(Uia.TreeScope_Descendants, _selectedTab!); }
+            catch (COMException) { tab = Root(hwnd, true).FindFirst(Uia.TreeScope_Descendants, _selectedTab!); }   // strip went stale
+            var id = tab == null ? null : Uia.Key(tab);
+            if (Selected.TryGetValue(hwnd, out var old) && old == id) return;
+            Selected[hwnd] = id;
+            Changed?.Invoke(hwnd);
+        }
+
+        public void Select(long hwnd, string? tag, string? id)
+        {
+            var tabs = Root(hwnd, true).FindAll(Uia.TreeScope_Descendants, _tabItem!);
+            for (int i = 0; i < (tabs?.Length ?? 0); i++)
             {
-                if (id != null ? TabKey(tab) != id : !tab.Current.Name.Contains(tag!, StringComparison.Ordinal)) continue;
-                if (tab.TryGetCurrentPattern(UIA.SelectionItemPattern.Pattern, out var pat))
-                    ((UIA.SelectionItemPattern)pat).Select();
+                var tab = tabs!.GetElement(i);
+                if (id != null ? Uia.Key(tab) != id : !((tab.GetCurrentPropertyValue(Uia.NameProperty) as string) ?? "").Contains(tag!, StringComparison.Ordinal)) continue;
+                (tab.GetCurrentPattern(Uia.SelectionItemPattern) as IUIAutomationSelectionItemPattern)?.Select();
                 return;
             }
         }
-        catch (Exception ex) { Log.Write("SelectTab: " + ex.Message); }
-    }
-
-    public string? SelectedTabId(long hwnd)
-    {
-        try
-        {
-            foreach (UIA.AutomationElement tab in Tabs((IntPtr)hwnd))
-                if (tab.TryGetCurrentPattern(UIA.SelectionItemPattern.Pattern, out var pat) && ((UIA.SelectionItemPattern)pat).Current.IsSelected)
-                    return TabKey(tab);
-        }
-        catch (Exception ex) { Log.Write("SelectedTabId: " + ex.Message); }
-        return null;
     }
 
     // ---------- overlay ----------
@@ -299,23 +374,71 @@ public sealed class WindowsPlatform : IPlatform
 
     // ---------- events ----------
 
-    public void Start()
+    // Hooks only on the processes that own tagged windows: no tags, no hooks, no wakeups from other apps.
+    readonly Dictionary<uint, IntPtr[]> _hooks = new();
+    HashSet<long> _watched = new(), _followTabs = new();
+
+    public void Start() => _proc = OnWinEvent;
+
+    public void Watch(IReadOnlyCollection<long> windows, IReadOnlyCollection<long> followTabs)
     {
-        _proc = OnWinEvent;
-        _hooks.Add(SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, IntPtr.Zero, _proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS));
-        _hooks.Add(SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, IntPtr.Zero, _proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS));
+        _watched = windows.ToHashSet();
+        foreach (var gone in _followTabs.Except(followTabs)) _tabs.Forget(gone);
+        foreach (var added in followTabs.Except(_followTabs)) _tabs.Refresh(added);
+        _followTabs = followTabs.ToHashSet();
+
+        var pids = windows.Select(h => HookPid((IntPtr)h)).Where(p => p != 0).ToHashSet();
+        foreach (var pid in _hooks.Keys.Except(pids).ToList()) { foreach (var h in _hooks[pid]) UnhookWinEvent(h); _hooks.Remove(pid); }
+        foreach (var pid in pids.Where(p => !_hooks.ContainsKey(p)))
+            _hooks[pid] =
+            [
+                SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, IntPtr.Zero, _proc!, pid, 0, WINEVENT_OUTOFCONTEXT),
+                SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, IntPtr.Zero, _proc!, pid, 0, WINEVENT_OUTOFCONTEXT),
+                // a tab switch in Windows Terminal raises focus + selection events
+                SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_SELECTION, IntPtr.Zero, _proc!, pid, 0, WINEVENT_OUTOFCONTEXT),
+            ];
     }
+
+    /// <summary>
+    /// Process whose events to hook. Windows reports the shell's pid (and a fake thread) for a classic console
+    /// window, but its events come from conhost, so ask the shell for its console host.
+    /// </summary>
+    static uint HookPid(IntPtr hwnd)
+    {
+        var pid = WindowPid(hwnd);
+        var cls = new StringBuilder(64);
+        GetClassName(hwnd, cls, cls.Capacity);
+        if (cls.ToString() != "ConsoleWindowClass") return pid;
+        var h = OpenProcess(0x1000 /*PROCESS_QUERY_LIMITED_INFORMATION*/, false, pid);
+        if (h == IntPtr.Zero) return pid;
+        try
+        {
+            return NtQueryInformationProcess(h, 49 /*ProcessConsoleHostProcess*/, out var host, IntPtr.Size, out _) == 0 && host != 0
+                ? (uint)(host & ~3L) : pid;   // low bits are flags
+        }
+        finally { CloseHandle(h); }
+    }
+
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int cls, out long info, int size, out int ret);
 
     public void Stop()
     {
-        foreach (var h in _hooks) UnhookWinEvent(h);
+        foreach (var h in _hooks.Values.SelectMany(x => x)) UnhookWinEvent(h);
         _hooks.Clear();
         foreach (var hwnd in _originalIcons.Keys.ToList()) RestoreWindowIcon(hwnd);
     }
 
     void OnWinEvent(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
     {
-        if (idObject != OBJID_WINDOW || idChild != 0 || hwnd == IntPtr.Zero) return;
+        if (hwnd == IntPtr.Zero) return;
+        if (ev is EVENT_OBJECT_FOCUS or EVENT_OBJECT_SELECTION)
+        {
+            var root = (long)GetAncestor(hwnd, GA_ROOT);
+            if (_followTabs.Contains(root)) _tabs.Refresh(root);
+            return;
+        }
+        if (idObject != OBJID_WINDOW || idChild != 0 || !_watched.Contains((long)hwnd)) return;
         WindowChanged?.Invoke((long)hwnd, ev != EVENT_OBJECT_NAMECHANGE);
     }
 
@@ -337,8 +460,9 @@ public sealed class WindowsPlatform : IPlatform
     const int SW_RESTORE = 9, DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     const byte VK_MENU = 0x12; const uint KEYEVENTF_KEYUP = 2;
     const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B, EVENT_OBJECT_NAMECHANGE = 0x800C;
+    const uint EVENT_OBJECT_FOCUS = 0x8005, EVENT_OBJECT_SELECTION = 0x8006;
     const uint EVENT_SYSTEM_MINIMIZESTART = 0x16, EVENT_SYSTEM_MINIMIZEEND = 0x17;
-    const uint WINEVENT_OUTOFCONTEXT = 0, WINEVENT_SKIPOWNPROCESS = 2;
+    const uint WINEVENT_OUTOFCONTEXT = 0;
     const int OBJID_WINDOW = 0;
 
     static void SendMessageTimeout(IntPtr h, int msg, IntPtr w, IntPtr l) =>

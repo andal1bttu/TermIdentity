@@ -36,3 +36,11 @@ gh release create v<ver> dist\TermIdentity-<ver>-win-x64.zip --title "TermIdenti
 - cmd: `termid` resolves to termid.exe (PATHEXT). A detached `termid __title` sets the title again after cmd restores it.
 - Git Bash pid: `/proc/$$/winpid`. PowerShell 5.1: UTF-8 output encoding around `termid`.
 - README: no em dashes, no contractions. Screenshots show only our windows.
+
+## Keep it light (v0.3.0, see vault note "Performance")
+- WinEvent hooks are per process (`Watch`), never system-wide. A classic console window reports the shell's pid; hook its conhost (`NtQueryInformationProcess` class 49).
+- Never call UI Automation on title changes or timers. Tab switches raise `EVENT_OBJECT_FOCUS`/`SELECTION`; only then query, on the `UIA` thread, against the cached tab strip.
+- UIA is native COM (`Platform/Uia.cs`), no WPF. Vtable checked: `ConnectionTimeout` reads 2000, `TransactionTimeout` 20000.
+- Rendering is Software + RedirectionSurface. `RenderPace` slows Avalonia's timer by reflection (60/4/1 fps). Recheck it after any Avalonia upgrade.
+- `Images.Thumb` renders the first frame only. Stickers render at the window's DPI.
+- Test beside the user's app: set `TERMIDENTITY_INSTANCE=<name>` for both the app and `termid` (own pipe and mutex).

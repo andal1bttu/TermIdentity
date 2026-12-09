@@ -1,5 +1,6 @@
 #if !WINDOWS
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -18,6 +19,7 @@ namespace TermIdentity.App.Platform;
 public sealed class MacPlatform : IPlatform
 {
     public event Action<long, bool>? WindowChanged { add { } remove { } }
+    public event Action<long>? TabChanged { add { } remove { } }
 
     public long ResolveWindow(Request req, out bool tabbed, out string hostName)
     {
@@ -25,6 +27,7 @@ public sealed class MacPlatform : IPlatform
         return 0;
     }
 
+    public long WindowForConsole(long consoleHwnd) => 0;
     public bool IsWindowAlive(long hwnd) => false;
     public string GetTitle(long hwnd) => "";
     public (PixelRect rect, double scale)? GetBounds(long hwnd) => null;
@@ -32,6 +35,8 @@ public sealed class MacPlatform : IPlatform
     public void RestoreWindowIcon(long hwnd) { }
     public void Focus(long hwnd, string? tabTag, string? tabId = null) { }
     public string? SelectedTabId(long hwnd) => null;
+    public Task<string?> QuerySelectedTabAsync(long hwnd) => Task.FromResult<string?>(null);
+    public void Watch(IReadOnlyCollection<long> windows, IReadOnlyCollection<long> followTabs) { }
     public void AttachOverlay(Window overlay, long targetHwnd) { }
     public void MoveOverlay(Window overlay, PixelRect rect) => overlay.Position = rect.Position;
     public Task<long> PickWindowAsync(TimeSpan timeout) => Task.FromResult(0L);

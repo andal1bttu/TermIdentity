@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Avalonia;
 using TermIdentity.Core;
 
@@ -12,7 +12,7 @@ static class Program
     public static int Main(string[] args)
     {
         // Single instance (two shells can start the app at the same moment).
-        _single = new System.Threading.Mutex(true, @"Local\TermIdentity.SingleInstance", out var first);
+        _single = new System.Threading.Mutex(true, @"Local\TermIdentity.SingleInstance" + Paths.Instance, out var first);
         if (!first) return 0;
 
         Paths.Ensure();
@@ -21,6 +21,8 @@ static class Program
     }
 
     public static AppBuilder BuildAvaloniaApp() =>
-        AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace();
+        AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace()
+            // CPU drawing: stickers and a settings window need no GPU. Saves ~45 MB (no Direct3D/ANGLE) and draws stickers fine.
+            .With(new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.Software], CompositionMode = [Win32CompositionMode.RedirectionSurface] });
 }
 

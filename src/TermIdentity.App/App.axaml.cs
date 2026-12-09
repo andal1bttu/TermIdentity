@@ -42,6 +42,7 @@ public partial class App : Application
         _ipc = new IpcServer(Manager);
         _ipc.Start();
         Log.Write("TermIdentity started");
+        RenderPace.Init();
 
         if (Environment.GetCommandLineArgs().Contains("--show")) ShowMain();
         base.OnFrameworkInitializationCompleted();
@@ -82,11 +83,20 @@ public partial class App : Application
     {
         if (_main == null)
         {
+            RenderPace.Fast(true);
             _main = new MainWindow();
-            _main.Closed += (_, _) => _main = null;
+            _main.Closed += (_, _) => { _main = null; RenderPace.Fast(false); ReleaseMemory(); };
         }
         _main.Show();
         _main.Activate();
+    }
+
+    /// <summary>The main window is the heavy part. After it closes, drop thumbnails and hand the memory back.</summary>
+    static void ReleaseMemory()
+    {
+        Images.ClearThumbs();
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
     }
 
     public void Quit()

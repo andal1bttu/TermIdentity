@@ -14,6 +14,7 @@ public sealed class StickerWindow : Window
     readonly DispatcherTimer _timer = new();
     List<Frame> _frames = [];
     int _index;
+    int _pace;   // what this sticker asks of RenderPace: 0 none, 1 static on screen, 2 animating
 
     public StickerWindow()
     {
@@ -38,6 +39,7 @@ public sealed class StickerWindow : Window
         _image.Source = frames.Count > 0 ? frames[0].Bitmap : null;
         _timer.Stop();
         if (frames.Count > 1 && IsVisible) Schedule();
+        Pace();
     }
 
     public void SetShown(bool shown)
@@ -45,6 +47,16 @@ public sealed class StickerWindow : Window
         if (shown == IsVisible) return;
         if (shown) { Show(); if (_frames.Count > 1) Schedule(); }
         else { _timer.Stop(); Hide(); }
+        Pace();
+    }
+
+    void Pace()
+    {
+        int want = !IsVisible ? 0 : _frames.Count > 1 ? 2 : 1;
+        if (want == _pace) return;
+        if (_pace == 1) RenderPace.Shown(false); else if (_pace == 2) RenderPace.Fast(false);
+        if (want == 1) RenderPace.Shown(true); else if (want == 2) RenderPace.Fast(true);
+        _pace = want;
     }
 
     void Next()
@@ -62,5 +74,11 @@ public sealed class StickerWindow : Window
         _timer.Start();
     }
 
-    protected override void OnClosed(EventArgs e) { _timer.Stop(); base.OnClosed(e); }
+    protected override void OnClosed(EventArgs e)
+    {
+        _timer.Stop();
+        if (_pace == 1) RenderPace.Shown(false); else if (_pace == 2) RenderPace.Fast(false);
+        _pace = 0;
+        base.OnClosed(e);
+    }
 }

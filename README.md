@@ -366,4 +366,6 @@ Working on it with Claude Code? `CLAUDE.md` lists the build steps and the quirks
 
 Inside Claude Code, the command runs in a short-lived shell with no console. `termid` then looks up its parent processes, finds the console of the `claude` process, and tags that session. Claude Code sets its own tab title, so the app remembers the Windows Terminal tab itself (through UI Automation) instead of matching the title.
 
+The app stays light. It listens only to the programs that show a tagged window, so other apps never wake it. It asks Windows Terminal for the selected tab only when a tab switch happens, not on every title change, and that question costs well under a millisecond. Drawing runs on the CPU and slows to one frame a second when nothing moves. Measured on Windows 11 with two Claude Code tabs: about 0.6% of one CPU core and 45 to 90 MB of memory (v0.2.0: about 8% and 140 MB).
+
 Built with .NET 8, [Avalonia](https://avaloniaui.net/), SkiaSharp, Svg.Skia and Skottie.
